@@ -1509,7 +1509,6 @@ fn emit_update_insns<'a>(
                     firing,
                     &before_update_triggers,
                     &row,
-                    connection,
                 )?;
 
                 // BEFORE UPDATE Triggers may have altered the btree so we need to seek again.
@@ -2270,7 +2269,6 @@ fn emit_update_insns<'a>(
                         firing,
                         &after_triggers,
                         &row_after,
-                        connection,
                     )?;
                     program.preassign_label_to_next_insn(after_trigger_done);
                 }
