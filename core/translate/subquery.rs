@@ -900,23 +900,25 @@ pub fn plan_subqueries_from_returning(
     {
         crate::bail_parse_error!("RETURNING may not use \"TABLE.*\" wildcards");
     }
+    // SQLite's RETURNING reads the row the statement wrote, from registers,
+    // as a pseudo table (NC_UBaseReg). PostgreSQL's RETURNING reads the FROM
+    // entry of the target. A statement without RETURNING binds no names, so
+    // it needs no pseudo tables.
+    let returned_row: Vec<_> =
+        if !returning.is_empty() && resolver.catalog.dialect.returning_uses_table_name() {
+            table_references
+                .joined_tables()
+                .iter()
+                .map(|table| table.internal_id)
+                .collect()
+        } else {
+            Vec::new()
+        };
     let exprs = returning.iter_mut().filter_map(|rc| match rc {
         ast::ResultColumn::Expr(expr, _) => Some(expr.as_mut()),
         ast::ResultColumn::Star => None,
         ast::ResultColumn::TableStar(_) => unreachable!("TABLE.* is refused above"),
     });
-    // SQLite's RETURNING reads the row the statement wrote, from registers,
-    // as a pseudo table (NC_UBaseReg). PostgreSQL's RETURNING reads the FROM
-    // entry of the target.
-    let returned_row: Vec<_> = if resolver.catalog.dialect.returning_uses_table_name() {
-        table_references
-            .joined_tables()
-            .iter()
-            .map(|table| table.internal_id)
-            .collect()
-    } else {
-        Vec::new()
-    };
     bind_and_plan_subqueries(
         program,
         non_from_clause_subqueries,
