@@ -301,7 +301,7 @@ pub fn translate_insert(
         &lowercase_name,
         table.columns(),
         ast::Privilege::Insert,
-        &inserted_columns(&table, &columns, &default_columns, &body),
+        || inserted_columns(&table, &columns, &default_columns, &body),
         &roles::ColumnsRead::default(),
     );
     roles::hide_constraint_values_from_role_without_select(
@@ -2168,7 +2168,7 @@ fn require_upsert_privileges(
             &target.table.legacy_name_ref(),
             target.table.columns(),
             ast::Privilege::Update,
-            &updated,
+            || updated,
             &roles::ColumnsRead::default(),
         );
     }

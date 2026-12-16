@@ -597,14 +597,13 @@ fn prepare_update_plan(
             &result_columns,
             &select_subqueries,
         )?;
-        let written: Vec<usize> = set_clauses.iter().map(|set| set.column_index).collect();
         roles::require_write_privileges(
             resolver,
             namespace,
             &table_name,
             columns,
             ast::Privilege::Update,
-            &written,
+            || set_clauses.iter().map(|set| set.column_index).collect(),
             &reads_target_columns,
         );
         row_checks = apply_update_policies(
