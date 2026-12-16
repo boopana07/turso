@@ -477,8 +477,14 @@ fn prepare_update_plan(
         resolver,
     )?;
 
-    let mut set_clauses =
-        collect_update_set_clauses(&mut body.sets, &table, &table_name, resolver)?;
+    // Nothing reads the SET items of the statement after this, so their
+    // expressions and names move into the SET clauses.
+    let mut set_clauses = collect_update_set_clauses(
+        std::mem::take(&mut body.sets),
+        &table,
+        &table_name,
+        resolver,
+    )?;
 
     let result_columns = if !body.returning.is_empty() {
         // Plan subqueries in RETURNING expressions before processing
@@ -837,7 +843,7 @@ pub(super) fn bind_set_expr(
 }
 
 fn collect_update_set_clauses(
-    sets: &mut [ast::Set],
+    sets: Vec<ast::Set>,
     table: &Table,
     table_name: &str,
     resolver: &Resolver,
@@ -853,11 +859,10 @@ fn collect_update_set_clauses(
         .collect();
     let mut set_clauses: Vec<UpdateSetClause> = Vec::with_capacity(sets.len());
 
-    for set in sets {
-        let expr = std::mem::replace(&mut set.expr, Box::new(Expr::Literal(ast::Literal::Null)));
-        let values = split_update_set_values(expr, set.col_names.len())?;
+    for ast::Set { col_names, expr } in sets {
+        let values = split_update_set_values(expr, col_names.len())?;
 
-        for (col_name, mut expr) in set.col_names.iter().zip(values) {
+        for (col_name, mut expr) in col_names.into_iter().zip(values) {
             let ident = rules.key(col_name.as_str());
 
             let col_index = match column_lookup.get(ident.as_ref()) {
@@ -883,10 +888,10 @@ fn collect_update_set_clauses(
                 .find(|set| set.column_index == col_index)
             {
                 Some(existing) => {
-                    existing.column_names.push(col_name.clone());
+                    existing.column_names.push(col_name);
                     compose_update_set_clause(existing, expr)
                 }
-                None => set_clauses.push(UpdateSetClause::new(col_index, col_name.clone(), expr)),
+                None => set_clauses.push(UpdateSetClause::new(col_index, col_name, expr)),
             }
         }
     }
