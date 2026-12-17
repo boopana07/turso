@@ -2490,7 +2490,7 @@ fn bind_subquery(
             let table = if args.is_empty() {
                 ast::SelectTable::Table(*rhs, None, None)
             } else {
-                ast::SelectTable::TableCall(*rhs, args, None)
+                ast::SelectTable::TableCall(*rhs, args, None, None)
             };
             let select = ast::Select {
                 with: None,
@@ -2582,6 +2582,7 @@ fn bind_subquery(
         SubqueryType::In {
             cursor_id: 0,
             affinity_str: Arc::default(),
+            tests: Vec::new(),
         }
     } else {
         // Like SQLite, a compound takes the affinity of its last SELECT.
