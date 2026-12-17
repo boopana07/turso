@@ -25,8 +25,8 @@ use turso_core::{
     namespace::mangle_name,
     native_ext::{VirtualTable, VirtualTableCursor, VirtualTableModule},
     schema::{
-        BTreeTable, CheckConstraint, ForeignKey, Index, IndexColumn, Schema, Sequence, Table,
-        UniqueSet, AUTOINCREMENT_SEQ_PREFIX,
+        BTreeTable, CheckConstraint, ColumnTyping, ForeignKey, Index, IndexColumn, Schema,
+        Sequence, Table, UniqueSet, AUTOINCREMENT_SEQ_PREFIX,
     },
     security::policy::RowPolicy,
     security::roles::RoleId,
@@ -204,6 +204,11 @@ impl Dialect for PostgresDialect {
                 true,
                 self.ident_rules(),
                 self,
+                ColumnTyping {
+                    typer: None,
+                    search_order: &[],
+                    usage_role: &turso_core::UsageRole::none(),
+                },
             )?;
             if !table.has_rowid {
                 return Err(sqlstate_error(
@@ -233,6 +238,11 @@ impl Dialect for PostgresDialect {
                     true,
                     self.ident_rules(),
                     self,
+                    ColumnTyping {
+                        typer: None,
+                        search_order: &[],
+                        usage_role: &turso_core::UsageRole::none(),
+                    },
                 )?;
                 Ok(table)
             }
@@ -1413,7 +1423,8 @@ fn is_only_index_checking_key(
     index: &Index,
     key: &ReferencingKey,
 ) -> Result<bool> {
-    let resolved = match schema.resolve_child_fk(key.child_namespace, key.fk, key.child) {
+    // This dialect has no typer, so the columns of the key have no type of one.
+    let resolved = match schema.resolve_child_fk(key.child_namespace, key.fk, key.child, None) {
         Ok(Some(resolved)) if !resolved.parent_uses_rowid => resolved,
         // No index checks a key on the rowid, or a key whose parent key has
         // no index in key order, so dropping an index cannot break such a key.
