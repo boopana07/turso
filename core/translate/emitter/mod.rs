@@ -172,17 +172,8 @@ pub struct Resolver<'a> {
     pub defer_foreign_keys: bool,
     #[cfg(feature = "simulator")]
     subquery_unnesting_mode: crate::SubqueryUnnestingMode,
-    /// Foreign-key action programs currently being compiled by this resolver.
-    ///
-    /// This is shared with forked resolvers because `translate_inner` can fork
-    /// the resolver while compiling generated foreign-key action SQL. Without
-    /// shared state, a self-referential `ON DELETE CASCADE` could fail to see
-    /// that its own action program is already being built.
-    pub(super) fk_action_compile_stack: FkActionCompileStack,
-    /// Number of queries that the planner plans one inside the other: subqueries,
-    /// the bodies of CTEs and views, and the subquery of each window. Forks
-    /// share it, because they plan parts of the same statement.
-    query_nesting_depth: Rc<Cell<usize>>,
+    /// The state that the resolver shares with its forks.
+    pub(super) fork_shared: Rc<ForkShared>,
     /// The statement is compiled for a role that is not a superuser, which may
     /// not use a sequence or a PRAGMA anywhere, including inside a view.
     pub(crate) role_is_not_superuser: bool,
@@ -199,6 +190,23 @@ pub struct Resolver<'a> {
     /// Who prepared the statement being compiled: the connection's user or
     /// the engine. Every caller of [`Resolver::new`] says which.
     pub(crate) origin: StatementOrigin,
+}
+
+/// The state that a resolver shares with its forks, which compile parts of
+/// the same statement. It is in one `Rc`, so that each statement makes one
+/// allocation for it.
+#[derive(Default)]
+pub(super) struct ForkShared {
+    /// The foreign-key action programs that are being compiled. Forks share
+    /// them because `translate_inner` can fork the resolver while compiling
+    /// generated foreign-key action SQL. Without shared state, a
+    /// self-referential `ON DELETE CASCADE` could fail to see that its own
+    /// action program is already being built.
+    pub(super) fk_action_compile_stack: FkActionCompileStack,
+    /// Number of queries that the planner plans one inside the other:
+    /// subqueries, the bodies of CTEs and views, and the subquery of each
+    /// window.
+    query_nesting_depth: Cell<usize>,
 }
 
 /// The column a register stands for in [Resolver::register_columns].
@@ -476,8 +484,7 @@ impl<'a> Resolver<'a> {
             defer_foreign_keys: false,
             #[cfg(feature = "simulator")]
             subquery_unnesting_mode: crate::SubqueryUnnestingMode::Auto,
-            fk_action_compile_stack: FkActionCompileStack::default(),
-            query_nesting_depth: Rc::default(),
+            fork_shared: Rc::default(),
             role_is_not_superuser: false,
             required_permissions: RequiredPermissions::default(),
             row_security_role,
@@ -529,8 +536,7 @@ impl<'a> Resolver<'a> {
             defer_foreign_keys: self.defer_foreign_keys,
             #[cfg(feature = "simulator")]
             subquery_unnesting_mode: self.subquery_unnesting_mode,
-            fk_action_compile_stack: self.fk_action_compile_stack.clone(),
-            query_nesting_depth: self.query_nesting_depth.clone(),
+            fork_shared: Rc::clone(&self.fork_shared),
             role_is_not_superuser: self.role_is_not_superuser,
             required_permissions: self.required_permissions.clone(),
             row_security_role: self.row_security_role,
@@ -552,8 +558,7 @@ impl<'a> Resolver<'a> {
             defer_foreign_keys: self.defer_foreign_keys,
             #[cfg(feature = "simulator")]
             subquery_unnesting_mode: self.subquery_unnesting_mode,
-            fk_action_compile_stack: self.fk_action_compile_stack.clone(),
-            query_nesting_depth: self.query_nesting_depth.clone(),
+            fork_shared: Rc::clone(&self.fork_shared),
             role_is_not_superuser: self.role_is_not_superuser,
             required_permissions: self.required_permissions.clone(),
             row_security_role: self.row_security_role,
@@ -575,14 +580,14 @@ impl<'a> Resolver<'a> {
     /// level, so the depth is bounded by [ast::MAX_QUERY_DEPTH], as in
     /// the parser.
     pub(crate) fn enter_nested_query(&self) -> Result<NestedQueryGuard<'_>> {
-        let depth = self.query_nesting_depth.get();
+        let depth = self.fork_shared.query_nesting_depth.get();
         if depth > ast::MAX_QUERY_DEPTH {
             return Err(query_nested_too_deeply_error());
         }
-        self.query_nesting_depth.set(depth + 1);
+        self.fork_shared.query_nesting_depth.set(depth + 1);
         self.required_permissions.enter_query();
         Ok(NestedQueryGuard {
-            depth: &self.query_nesting_depth,
+            depth: &self.fork_shared.query_nesting_depth,
             required_permissions: &self.required_permissions,
         })
     }
