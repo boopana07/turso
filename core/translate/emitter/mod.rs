@@ -157,10 +157,7 @@ pub struct Resolver<'a> {
     /// redirecting column reads at codegen time.
     pub register_columns: HashMap<usize, RegisterColumn>,
     /// Each planned subquery that gives one row, keyed by its internal ID.
-    pub(crate) row_value_subqueries: Rc<SubqueryMap<RowValueSubquery>>,
-    /// The types of the result columns of each planned IN subquery, keyed by its
-    /// internal ID.
-    pub(crate) in_subquery_column_types: Rc<SubqueryMap<Vec<ExprType>>>,
+    pub(super) row_value_subqueries: Rc<SubqueryMap<RowValueSubquery>>,
     /// Context and metadata for resolving Expr::Column values that use
     /// [TableInternalId::SELF_TABLE] as a placeholder. It is boxed because
     /// few expressions set it, for example the keys of expression indexes
