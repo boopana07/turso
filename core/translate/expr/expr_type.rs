@@ -669,6 +669,7 @@ impl ColumnCustomType {
             _ => unreachable!("a column type has at most two parameters"),
         };
         ast::Type {
+            namespace: None,
             name: self.type_def.stored_name().to_string(),
             size,
             array_dimensions: 0,
@@ -1126,6 +1127,7 @@ pub(super) fn dialect_operand_type(expr: &ast::Expr, ty: ExprType, env: &TypeEnv
     let dimensions = dimensions.min(1);
     let registered = |name: &str| {
         OperandType::Registered(ast::Type {
+            namespace: None,
             name: name.to_string(),
             size: None,
             array_dimensions: dimensions,
@@ -1151,6 +1153,7 @@ pub(super) fn dialect_operand_type(expr: &ast::Expr, ty: ExprType, env: &TypeEnv
         ExprType::Builtin(BuiltinType::Any) => OperandType::Untyped,
         ExprType::Custom { type_def, .. } if type_def.enum_values().is_some() => {
             OperandType::Enum(ast::Type {
+                namespace: None,
                 name: type_def.stored_name().to_string(),
                 size: None,
                 array_dimensions: dimensions,

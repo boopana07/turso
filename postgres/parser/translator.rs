@@ -1266,6 +1266,7 @@ impl PostgreSQLTranslator {
                 _ => None,
             };
             Some(ast::Type {
+                namespace: None,
                 name: mapping.type_name.clone(),
                 size,
                 array_dimensions: mapping.array_dimensions,
@@ -2153,6 +2154,7 @@ impl PostgreSQLTranslator {
             _ => None,
         };
         let col_type = Some(ast::Type {
+            namespace: None,
             name: mapping.type_name,
             size,
             array_dimensions: mapping.array_dimensions,
@@ -3702,6 +3704,7 @@ impl PostgreSQLTranslator {
             let cast = ast::Expr::Cast {
                 expr: Box::new(call),
                 type_name: Some(ast::Type {
+                    namespace: None,
                     name: "TEXT".to_string(),
                     size: None,
                     array_dimensions: 0,
@@ -4087,6 +4090,7 @@ impl PostgreSQLTranslator {
                     ast::Expr::Cast {
                         expr: Box::new(extract(ast::Operator::ArrowRightShift)),
                         type_name: Some(ast::Type {
+                            namespace: None,
                             name: "text".to_string(),
                             size: None,
                             array_dimensions: 0,
@@ -4777,6 +4781,7 @@ impl PostgreSQLTranslator {
             Ok(SqlValueFunctionOp::SvfopCurrentDate) => Ok(ast::Expr::Cast {
                 expr: Box::new(function_call("now", vec![])),
                 type_name: Some(ast::Type {
+                    namespace: None,
                     name: "date".to_string(),
                     size: None,
                     array_dimensions: 0,
@@ -4790,6 +4795,7 @@ impl PostgreSQLTranslator {
                 Ok(ast::Expr::Cast {
                     expr: Box::new(function_call("now", vec![])),
                     type_name: Some(ast::Type {
+                        namespace: None,
                         name: "time".to_string(),
                         size: None,
                         array_dimensions: 0,
@@ -4808,6 +4814,7 @@ impl PostgreSQLTranslator {
             ) => Ok(ast::Expr::Cast {
                 expr: Box::new(function_call("now", vec![])),
                 type_name: Some(ast::Type {
+                    namespace: None,
                     name: "timestamp".to_string(),
                     size: None,
                     array_dimensions: 0,
@@ -5022,6 +5029,7 @@ impl PostgreSQLTranslator {
                             "'{text}'"
                         )))),
                         type_name: Some(ast::Type {
+                            namespace: None,
                             name: "numeric".to_string(),
                             size: None,
                             array_dimensions: 0,
@@ -5033,6 +5041,7 @@ impl PostgreSQLTranslator {
                         if b.boolval { "1" } else { "0" }.to_string(),
                     ))),
                     type_name: Some(ast::Type {
+                        namespace: None,
                         name: "boolean".to_string(),
                         size: None,
                         array_dimensions: 0,
@@ -5381,6 +5390,7 @@ impl PostgreSQLTranslator {
                     ast::Expr::Cast {
                         expr: Box::new(literal),
                         type_name: Some(ast::Type {
+                            namespace: None,
                             name: "json".to_string(),
                             size: None,
                             array_dimensions: 0,
@@ -5928,6 +5938,7 @@ impl PostgreSQLTranslator {
                     *document = Box::new(ast::Expr::Cast {
                         expr: document.clone(),
                         type_name: Some(ast::Type {
+                            namespace: None,
                             name: "jsonb".to_string(),
                             size: None,
                             array_dimensions: 0,
@@ -5999,6 +6010,7 @@ impl PostgreSQLTranslator {
                 return Ok(ast::Expr::Cast {
                     expr: operand,
                     type_name: Some(ast::Type {
+                        namespace: None,
                         name: type_name.to_string(),
                         size: None,
                         array_dimensions: 0,
@@ -6034,6 +6046,7 @@ impl PostgreSQLTranslator {
                     Box::new(ast::Expr::Cast {
                         expr: fraction,
                         type_name: Some(ast::Type {
+                            namespace: None,
                             name: "float8".to_string(),
                             size: None,
                             array_dimensions: 0,
@@ -6696,6 +6709,7 @@ impl PostgreSQLTranslator {
         let value = ast::Expr::Cast {
             expr: Box::new(value),
             type_name: Some(ast::Type {
+                namespace: None,
                 name: "bigint".to_string(),
                 size: None,
                 array_dimensions: 0,
@@ -7436,6 +7450,7 @@ const REWRITTEN_FUNCTIONS: [RewrittenFunction; 3] = [
             let cast = |name: &str, type_name: &str| ast::Expr::Cast {
                 expr: Box::new(ast::Expr::Id(exact_name(name))),
                 type_name: Some(ast::Type {
+                    namespace: None,
                     name: type_name.to_string(),
                     size: None,
                     array_dimensions: 0,
@@ -7593,6 +7608,7 @@ fn bigint(expr: ast::Expr) -> ast::Expr {
     ast::Expr::Cast {
         expr: Box::new(expr),
         type_name: Some(ast::Type {
+            namespace: None,
             name: "BIGINT".to_string(),
             size: None,
             array_dimensions: 0,
@@ -7860,6 +7876,7 @@ impl SequenceDataType {
     /// The type as the statement that makes the sequence names it.
     fn ast_type(self) -> ast::Type {
         ast::Type {
+            namespace: None,
             name: self.name().to_string(),
             size: None,
             array_dimensions: 0,
@@ -12431,6 +12448,7 @@ fn text_cast(expr: ast::Expr) -> ast::Expr {
     ast::Expr::Cast {
         expr: Box::new(expr),
         type_name: Some(ast::Type {
+            namespace: None,
             name: "TEXT".to_string(),
             size: None,
             array_dimensions: 0,
@@ -13269,6 +13287,7 @@ mod tests {
     #[test]
     fn a_parameter_has_the_type_that_is_declared_for_it() {
         let int4 = ast::Type {
+            namespace: None,
             name: "int4".to_string(),
             size: None,
             array_dimensions: 0,
