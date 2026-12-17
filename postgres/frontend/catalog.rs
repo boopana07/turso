@@ -77,6 +77,8 @@ const CONSTRAINT_OID_START: i64 = 1 << 30;
 
 #[derive(Debug, Default)]
 pub struct PostgresDialect {
+    #[cfg(test)]
+    pub(crate) snapshot: Option<Box<crate::type_differential::Snapshot>>,
     typing: TypingMode,
 }
 
@@ -95,10 +97,18 @@ pub enum TypingMode {
 
 impl PostgresDialect {
     pub fn with_typing(typing: TypingMode) -> Self {
-        PostgresDialect { typing }
+        PostgresDialect {
+            typing,
+            #[cfg(test)]
+            snapshot: None,
+        }
     }
 
     fn typing_catalog(&self) -> &dyn turso_pg_typing::Catalog {
+        #[cfg(test)]
+        if let Some(snapshot) = &self.snapshot {
+            return snapshot.as_ref();
+        }
         &crate::typing_hook::RegisteredNames
     }
 }
