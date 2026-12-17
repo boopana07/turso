@@ -439,6 +439,7 @@ fn try_match_index_method_pattern(
                     written_name: None,
                     contains_aggregates: false,
                     values_type: None,
+                    value_type: None,
                     name_source: NameSource::Expression,
                 });
             }
@@ -2006,6 +2007,7 @@ pub(crate) fn write_set_plan(
         written_name: None,
         contains_aggregates: false,
         values_type: None,
+        value_type: None,
         name_source: NameSource::Expression,
     });
     let select = SelectPlan {

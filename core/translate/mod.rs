@@ -617,26 +617,43 @@ fn translate_statement(
         }
     }
 
-    if !program.flags.reads_stored_values() {
-        let branches: Vec<&[plan::ResultSetColumn]> = if program.result_column_branches.is_empty() {
-            vec![&program.result_columns]
-        } else {
-            program
-                .result_column_branches
-                .iter()
-                .map(Vec::as_slice)
-                .collect()
-        };
-        program.result_array_decode =
-            result_row::array_decode_for_results(&branches, &program.table_references, resolver);
-    }
-
-    if connection.experimental_custom_types_enabled() {
-        program.result_column_types = result_column_types::result_column_types(
-            &program.result_columns,
-            &program.table_references,
-            resolver,
-        );
+    match plan::result_value_types(&program.result_columns) {
+        // The typer gave each result column its type. Such a column leaves
+        // in the stored form of its type, and the frontend converts it for
+        // the client: the engine does not decode its arrays.
+        Some(types) => {
+            program.result_column_types =
+                Some(result_column_types::typed_result_column_types(&types));
+        }
+        None => {
+            resolver
+                .typing
+                .assert_engine_types_results(&program.result_columns);
+            if !program.flags.reads_stored_values() {
+                let branches: Vec<&[plan::ResultSetColumn]> =
+                    if program.result_column_branches.is_empty() {
+                        vec![&program.result_columns]
+                    } else {
+                        program
+                            .result_column_branches
+                            .iter()
+                            .map(Vec::as_slice)
+                            .collect()
+                    };
+                program.result_array_decode = result_row::array_decode_for_results(
+                    &branches,
+                    &program.table_references,
+                    resolver,
+                );
+            }
+            if connection.experimental_custom_types_enabled() {
+                program.result_column_types = Some(result_column_types::result_column_types(
+                    &program.result_columns,
+                    &program.table_references,
+                    resolver,
+                ));
+            }
+        }
     }
 
     // After translation so that name resolution errors come first, as in
