@@ -2035,13 +2035,14 @@ fn emit_notnulls(
                 .filter(|(column, _)| !column.is_virtual_generated())
                 .map(|(_, reg)| reg)
                 .collect();
-            let col_name = column_mapping.column.name.clone();
             let mut constraint_info = ConstraintInfo {
                 kind: crate::ConstraintKind::NotNull,
                 constraint_name: None,
                 index_name: None,
-                table_name: ctx.table.name.as_str().to_string(),
-                column_names: smallvec::smallvec![col_name],
+                table_name: ast::Name::exact_str(ctx.table.name.as_str()),
+                column_names: smallvec::smallvec![ast::Name::exact_str(
+                    &column_mapping.column.name
+                )],
                 row_values: !all_regs.is_empty(),
                 violation_regs: all_regs,
                 foreign_key: None,
@@ -3417,7 +3418,10 @@ fn emit_pk_uniqueness_check(
             let mut constraint_info = ConstraintInfo::primary_key(
                 ctx.table.name.as_str(),
                 ctx.table.primary_key_constraint_name.clone(),
-                ctx.table.primary_key_columns.iter().map(|(n, _)| n.clone()),
+                ctx.table
+                    .primary_key_columns
+                    .iter()
+                    .map(|(n, _)| n.as_str()),
                 pk_regs..pk_regs + ctx.table.primary_key_columns.len(),
             );
             emit_constraint_values_output(program, resolver, ctx.table, &mut constraint_info, &[])?;
@@ -3482,7 +3486,7 @@ fn emit_pk_uniqueness_check(
             constraint_info: Some(Box::new(ConstraintInfo::primary_key(
                 ctx.table.name.as_str(),
                 ctx.table.primary_key_constraint_name.clone(),
-                [rowid_column_name.to_string()],
+                [rowid_column_name],
                 [insertion.key_register()],
             ))),
             err_code: SQLITE_CONSTRAINT_PRIMARYKEY,
