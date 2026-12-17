@@ -2632,12 +2632,6 @@ fn where_term_rejects_null_row(
         ast::Expr::Unresolved(_) => {
             unreachable!("name binding replaces each unresolved node")
         }
-        ast::Expr::TypedCall {
-            function,
-            args,
-            result: _result,
-            comparison: _comparison,
-        } => typing.function(*function).strict && args.iter().any(|arg| rejects(arg)),
 
         // Both arms must reject on their own: `x OR y` can be TRUE through
         // the other arm, and under a NOT so can `x AND y`. (Top-level WHERE
@@ -4399,7 +4393,6 @@ impl Optimizable for ast::Expr {
             Expr::Exists(..) => false,
             Expr::FunctionCall { .. } => false,
             Expr::FunctionCallStar { .. } => false,
-            Expr::TypedCall { .. } => false,
             Expr::Typed(typed) => {
                 matches!(typed.as_ref(), ast::Typed::Const { value, .. } if !value.is_null())
             }
@@ -4435,7 +4428,7 @@ impl Optimizable for ast::Expr {
                         .as_ref()
                         .is_none_or(|escape| escape.is_nonnull(properties, types))
             }
-            Expr::Literal(literal) | Expr::TypedConst { value: literal, .. } => match literal {
+            Expr::Literal(literal) => match literal {
                 ast::Literal::Numeric(_) => true,
                 ast::Literal::String(_) => true,
                 ast::Literal::Blob(_) => true,
@@ -4577,7 +4570,7 @@ impl Optimizable for ast::Expr {
                         .as_ref()
                         .is_none_or(|escape| escape.is_constant(resolver))
             }
-            Expr::Literal(_) | Expr::TypedConst { .. } => true,
+            Expr::Literal(_) => true,
             Expr::Name(_) => false,
             Expr::NotNull(expr) => expr.is_constant(resolver),
             Expr::Parenthesized(exprs) => exprs.iter().all(|expr| expr.is_constant(resolver)),
@@ -4604,7 +4597,6 @@ impl Optimizable for ast::Expr {
             // FIXME(pg-const-fold): PostgreSQL folds constant expressions of
             // immutable functions before planning (eval_const_expressions).
             // Typed calls are not folded.
-            Self::TypedConst { .. } | Self::TypedCall { .. } => Ok(None),
             Self::Typed(_) => Ok(None),
             Self::Unresolved(_) => unreachable!("name binding replaces each unresolved node"),
             Self::Literal(lit) => match lit {
