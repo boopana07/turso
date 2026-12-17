@@ -166,6 +166,23 @@ fn named_unique_violation_reports_declared_constraint_name() {
     assert_eq!(cv.constraint_name.as_deref(), Some("t_u_code_uq"));
     assert_eq!(cv.detail.as_deref(), Some("Key (code)=(a) already exists."));
 }
+#[test]
+fn mixed_case_unique_violation_quotes_column_name() {
+    let (_io, conn) = pg_connection();
+
+    conn.execute("CREATE TABLE \"X\" (\"B\" INT UNIQUE)")
+        .unwrap();
+
+    let e = exec_err(&conn, "INSERT INTO \"X\" VALUES (1), (1)");
+
+    assert_eq!(e.sqlstate, "23505");
+    let cv = constraint_violation(&e);
+
+    assert_eq!(
+        cv.detail.as_deref(),
+        Some("Key (\"B\")=(1) already exists.")
+    );
+}
 
 #[test]
 fn unnamed_unique_violation_reports_generated_constraint_name() {
