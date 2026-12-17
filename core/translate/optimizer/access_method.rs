@@ -8,9 +8,10 @@ use crate::ast::{self, SortOrder, TableInternalId};
 use turso_ext::{ConstraintInfo, ConstraintUsage, ResultCode};
 
 use crate::alloc::{TryClone, TursoIteratorExt, TursoTryWithCapacityExt, TursoVecExt};
-use crate::translate::collate::comparison_collation;
 use crate::translate::emitter::Resolver;
-use crate::translate::expr::{comparison_of, do_comparison_affinity, walk_expr, WalkControl};
+use crate::translate::expr::{
+    comparison_of, do_comparison_affinity, expr_is_volatile, walk_expr, WalkControl,
+};
 use crate::translate::expr_context::ExprContext;
 use crate::translate::optimizer::constraints::{
     convert_to_vtab_constraint, ordered_ephemeral_key_columns, partial_index,
@@ -1484,7 +1485,8 @@ fn one_table_in_expr(expr: &ast::Expr) -> Option<TableInternalId> {
 
 /// Return the two tables used by one equal test.
 /// The two tables of an equal test that a hash join can use: each side reads
-/// one table, and the test compares with a collation that can be hashed.
+/// one table, and a hash table can find the pairs of rows that pass the test
+/// ([crate::translate::expr::Comparison::hash_use]).
 pub(super) fn tables_in_hashable_equal_test(
     expr: &ast::Expr,
     tables: &TableReferences,
@@ -1516,7 +1518,16 @@ pub(super) fn tables_in_hashable_equal_test(
     if !reads_only(left, left_table)? || !reads_only(right, right_table)? {
         return Ok(None);
     }
-    if !comparison_collation(left, right, &ExprContext::new(Some(tables), resolver))?.can_hash() {
+    // The answer is the same for a hash table on each of the two operands.
+    let context = ExprContext::new(Some(tables), resolver);
+    let Some(hash_use) = comparison.hash_use(BinaryExprSide::Lhs, &context)? else {
+        return Ok(None);
+    };
+    // When equal keys do not prove the term, the join computes the keys of
+    // each row and then the term for each pair of rows that the hash table
+    // gives. A term that can give another value each time it runs has no
+    // such second run.
+    if !hash_use.exact && expr_is_volatile(expr, resolver)? {
         return Ok(None);
     }
     Ok(Some((left_table, right_table)))

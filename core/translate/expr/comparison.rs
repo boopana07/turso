@@ -8,12 +8,16 @@ use std::borrow::Cow;
 
 use super::{as_binary_components, comparison_affinity, get_expr_affinity, truth_test_rhs};
 use crate::ast;
-use crate::translate::collate::{comparison_collation, in_list_collation, CollationSeq};
+use crate::dialect::{DialectTyper, KeyNeed, Strategy};
+use crate::translate::collate::{
+    comparison_collation, dialect_key_collation, in_list_collation, key_order_collation,
+    CollationSeq,
+};
 use crate::translate::expr_context::{ExprContext, ExprProperties};
 use crate::translate::optimizer::constraints::{BinaryExprSide, ConstraintOperator};
 use crate::translate::plan::is_non_null_literal;
 use crate::vdbe::affinity::Affinity;
-use crate::Result;
+use crate::{turso_assert_eq, Result};
 
 /// A term that compares two values, or a value with each value of a list.
 #[derive(Clone, Copy)]
@@ -45,12 +49,15 @@ pub(crate) struct Values<'a>(ValueList<'a>);
 enum ValueList<'a> {
     /// The list of [ast::Expr::InList].
     Engine(&'a [Box<ast::Expr>]),
+    /// The elements of the array of [ast::Typed::ScalarArrayOp].
+    Dialect(&'a [ast::Expr]),
 }
 
 impl<'a> Values<'a> {
     pub(crate) fn len(&self) -> usize {
         match self.0 {
             ValueList::Engine(values) => values.len(),
+            ValueList::Dialect(values) => values.len(),
         }
     }
 
@@ -58,6 +65,7 @@ impl<'a> Values<'a> {
         let values = self.0;
         (0..self.len()).map(move |position| match values {
             ValueList::Engine(values) => values[position].as_ref(),
+            ValueList::Dialect(values) => &values[position],
         })
     }
 }
@@ -68,6 +76,14 @@ enum Rule {
     /// or [ast::Expr::InList], which tests `=` with each value of its list,
     /// or `<>` for NOT IN.
     Engine(ConstraintOperator),
+    /// An operator that the typer of the dialect chose ([ast::Typed::Op] or
+    /// [ast::Typed::ScalarArrayOp] with ANY). The dialect says what it tests
+    /// ([DialectTyper::key_search]).
+    Dialect {
+        operator: ast::OperatorId,
+        /// The collation that the function of the operator uses.
+        input_collation: ast::CollationId,
+    },
 }
 
 /// What a [Comparison] tests about one of its operands, the key. The other
@@ -101,6 +117,10 @@ pub(crate) struct HashUse<'a> {
     /// How the hash table hashes and compares two keys. It can hash
     /// ([CollationSeq::can_hash]).
     pub(in crate::translate) collation: CollationSeq,
+    /// The term is true for each pair of rows whose keys are equal. When
+    /// false, equal keys only say that the term can be true, and the term
+    /// tests each pair of rows that the hash table gives.
+    pub(in crate::translate) exact: bool,
 }
 
 /// The comparison that `expr` is, or None when it is no comparison of a
@@ -171,10 +191,10 @@ impl<'a> Comparison<'a> {
         ordering: &mut Option<CollationSeq>,
     ) -> Result<Option<KeyUse>> {
         // The probe is None for a list of values.
-        let probe = match (key_side, self.rhs) {
-            (BinaryExprSide::Lhs, Rhs::Value(rhs)) => Some(rhs),
-            (BinaryExprSide::Lhs, Rhs::List(_)) => None,
-            (BinaryExprSide::Rhs, Rhs::Value(_)) => Some(self.lhs),
+        let (key, probe) = match (key_side, self.rhs) {
+            (BinaryExprSide::Lhs, Rhs::Value(rhs)) => (self.lhs, Some(rhs)),
+            (BinaryExprSide::Lhs, Rhs::List(_)) => (self.lhs, None),
+            (BinaryExprSide::Rhs, Rhs::Value(rhs)) => (rhs, Some(self.lhs)),
             (BinaryExprSide::Rhs, Rhs::List(_)) => return Ok(None),
         };
         match self.rule {
@@ -191,13 +211,53 @@ impl<'a> Comparison<'a> {
                     null_matching: is_op && probe.is_some_and(|probe| !is_non_null_literal(probe)),
                 }))
             }
+            Rule::Dialect {
+                operator,
+                input_collation,
+            } => {
+                // FIXME(pg-typer-hooks): a register that stands for a value
+                // has no type (see dialect_value_type), so the term gives
+                // no search for the value.
+                if matches!(probe, Some(ast::Expr::Register { .. })) {
+                    return Ok(None);
+                }
+                let typer = context.catalog().typer();
+                let key = key_operand(key, Some(typer));
+                let Some(key_type) = context.dialect_type(key)? else {
+                    unreachable!("a typed operator is in a statement of a dialect that types");
+                };
+                let Some(search) =
+                    typer.key_search(operator, input_collation, key_type, key_side)?
+                else {
+                    return Ok(None);
+                };
+                let test = match search.strategy {
+                    Strategy::Less => ast::Operator::Less,
+                    Strategy::LessEqual => ast::Operator::LessEquals,
+                    Strategy::Equal => ast::Operator::Equals,
+                    Strategy::GreaterEqual => ast::Operator::GreaterEquals,
+                    Strategy::Greater => ast::Operator::Greater,
+                };
+                Ok(Some(KeyUse {
+                    test: test.into(),
+                    ordering: Some(key_order_collation(typer, key_type, search.order)?),
+                    // The engine converts no operand of a typed operator:
+                    // the typer wrote each conversion as a node.
+                    conversion: None,
+                    // A search runs only an operator that is true for no
+                    // NULL ([DialectTyper::key_search]).
+                    null_matching: false,
+                }))
+            }
         }
     }
 
     /// The two operands, when the term can be a test that two values are
-    /// equal, which a hash table can serve: `=` of the engine. None for each
-    /// other term. A caller reads the operands to decide that it has no use
-    /// for [Comparison::hash_use], which costs more.
+    /// equal, which a hash table can serve: `=` of the engine, or an operator
+    /// that the typer of the dialect chose, of which
+    /// [Comparison::hash_use] asks the dialect. None for each other term.
+    /// A caller reads the operands to decide that it has no use for
+    /// [Comparison::hash_use], which costs more.
     pub(in crate::translate) fn equality_operands(&self) -> Option<(&'a ast::Expr, &'a ast::Expr)> {
         let Rhs::Value(rhs) = self.rhs else {
             return None;
@@ -207,6 +267,7 @@ impl<'a> Comparison<'a> {
                 matches!(operator.as_ast_operator(), Some(ast::Operator::Equals))
                     .then_some((self.lhs, rhs))
             }
+            Rule::Dialect { .. } => Some((self.lhs, rhs)),
         }
     }
 
@@ -222,13 +283,46 @@ impl<'a> Comparison<'a> {
         let Some((lhs, rhs)) = self.equality_operands() else {
             return Ok(None);
         };
-        let (lhs_key, rhs_key, collation) = match self.rule {
+        let (lhs_key, rhs_key, collation, exact) = match self.rule {
             Rule::Engine(_) => {
                 // The operands are the keys, and the hash table compares two
                 // keys as the term compares its operands. So values that the
                 // collation calls equal must get the same hash.
                 let collation = comparison_collation(lhs, rhs, context)?;
-                (Cow::Borrowed(lhs), Cow::Borrowed(rhs), collation)
+                (Cow::Borrowed(lhs), Cow::Borrowed(rhs), collation, true)
+            }
+            Rule::Dialect {
+                operator,
+                input_collation,
+            } => {
+                let typer = context.catalog().typer();
+                let type_of = |expr: &ast::Expr| -> Result<ast::ValueType> {
+                    let Some(ty) = context.dialect_type(expr)? else {
+                        unreachable!("a typed operator is in a statement of a dialect that types");
+                    };
+                    Ok(ty)
+                };
+                let Some(keys) = typer.hash_keys(
+                    operator,
+                    input_collation,
+                    (lhs, type_of(lhs)?),
+                    (rhs, type_of(rhs)?),
+                )?
+                else {
+                    return Ok(None);
+                };
+                // The keys of a pair for which the operator is true are
+                // equal as keys of their type ([DialectTyper::hash_keys]),
+                // so the hash table compares them as such keys. Equal keys
+                // do not prove the term.
+                let key_type = type_of(&keys.lhs)?;
+                turso_assert_eq!(
+                    key_type,
+                    type_of(&keys.rhs)?,
+                    "the two hash keys of an operator have one type"
+                );
+                let collation = dialect_key_collation(typer, key_type, KeyNeed::Equality)?;
+                (Cow::Owned(keys.lhs), Cow::Owned(keys.rhs), collation, false)
             }
         };
         if !collation.can_hash() {
@@ -242,6 +336,7 @@ impl<'a> Comparison<'a> {
             build_key,
             probe_key,
             collation,
+            exact,
         }))
     }
 
@@ -252,7 +347,9 @@ impl<'a> Comparison<'a> {
         context: &ExprContext<'_, '_>,
         slot: &mut Option<CollationSeq>,
     ) -> Result<Option<CollationSeq>> {
-        let Rule::Engine(operator) = self.rule;
+        let Rule::Engine(operator) = self.rule else {
+            return Ok(None);
+        };
         match self.rhs {
             Rhs::Value(rhs) => match operator.as_ast_operator() {
                 Some(op) if op.is_comparison() => Ok(Some(decide_once(slot, || {
@@ -263,17 +360,24 @@ impl<'a> Comparison<'a> {
             Rhs::List(Values(ValueList::Engine(values))) => Ok(Some(decide_once(slot, || {
                 in_list_collation(self.lhs, values, context)
             })?)),
+            Rhs::List(Values(ValueList::Dialect(_))) => {
+                unreachable!("an operator of the engine has a list of the engine")
+            }
         }
     }
 
     /// The comparison affinity of the term, per SQLite's
     /// `comparisonAffinity`. None for a term that is no comparison of the
-    /// engine, such as LIKE.
+    /// engine, such as LIKE, and for an operator that the typer of the
+    /// dialect chose: the code of the dialect gives each value in the type
+    /// that the operator takes.
     pub(in crate::translate) fn conversion(
         &self,
         metadata: &impl ExprProperties,
     ) -> Option<Affinity> {
-        let Rule::Engine(operator) = self.rule;
+        let Rule::Engine(operator) = self.rule else {
+            return None;
+        };
         match self.rhs {
             Rhs::Value(rhs) => operator
                 .as_ast_operator()
@@ -283,6 +387,35 @@ impl<'a> Comparison<'a> {
             // is the LHS column's affinity; the RHS literals are not folded.
             Rhs::List(_) => Some(get_expr_affinity(self.lhs, metadata)),
         }
+    }
+}
+
+/// The operand `expr` of a comparison as a search reads it for a key: the
+/// value under each [ast::Typed::Relabel] node that changes no stored value.
+/// A key of an index holds the stored value, so the node does not change
+/// which key the operand is (match_index_to_operand in PostgreSQL). An
+/// expression of the engine has no such node. `typer` is the typer of the
+/// dialect of the statement, which a typed node has.
+pub(crate) fn key_operand<'a>(
+    expr: &'a ast::Expr,
+    typer: Option<&dyn DialectTyper>,
+) -> &'a ast::Expr {
+    let ast::Expr::Typed(typed) = expr else {
+        return expr;
+    };
+    match typed.as_ref() {
+        ast::Typed::Relabel {
+            arg,
+            ty,
+            collation: _collation,
+            format: _format,
+        } if !typer
+            .expect("a typed node has the typer of its dialect")
+            .relabel_converts(ty.id) =>
+        {
+            key_operand(arg, typer)
+        }
+        _ => expr,
     }
 }
 
