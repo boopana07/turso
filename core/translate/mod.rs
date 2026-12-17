@@ -452,21 +452,18 @@ pub fn translate_inner(
     // Subqueries are numbered per program, and a trigger body or foreign-key
     // action is compiled into a program of its own with the resolver of the
     // statement that fires it. So the same number can name a subquery of
-    // each, and the statement's row-value and IN subqueries are set aside while
+    // each, and the statement's row-value subqueries are set aside while
     // another statement is compiled. Only such a subprogram has a caller. The
     // resolver of each other statement is new and has nothing to set aside,
-    // and a set-aside for it allocates two empty maps for each prepare.
-    let callers_subqueries = program.flags.is_subprogram().then(|| {
-        (
-            std::mem::take(&mut resolver.row_value_subqueries),
-            std::mem::take(&mut resolver.in_subquery_column_types),
-        )
-    });
+    // and a set-aside for it allocates an empty map for each prepare.
+    let callers_subqueries = program
+        .flags
+        .is_subprogram()
+        .then(|| std::mem::take(&mut resolver.row_value_subqueries));
     let result = analyze_statement(stmt, resolver, &mut program.binding(), connection, root)
         .and_then(|stmt| translate_statement(stmt, resolver, program, connection, input));
-    if let Some((row_value_subqueries, in_subquery_column_types)) = callers_subqueries {
+    if let Some(row_value_subqueries) = callers_subqueries {
         resolver.row_value_subqueries = row_value_subqueries;
-        resolver.in_subquery_column_types = in_subquery_column_types;
     }
     result
 }
@@ -829,7 +826,7 @@ fn translate_other_statement(
             translate_tx_commit(name, resolver.schema(), resolver, program)?
         }
         ast::Stmt::CreateIndex { .. } => {
-            translate_create_index(program, connection, resolver, *stmt)?;
+            translate_create_index(program, connection, resolver, *stmt, input)?;
         }
         ast::Stmt::CreateTable {
             temporary,
@@ -1035,7 +1032,7 @@ fn translate_other_statement(
             schema::translate_drop_schema(&name, resolver, connection, program)?;
         }
         ast::Stmt::CreatePolicy(policy) => {
-            row_security::translate_create_policy(&policy, resolver, program, connection)?;
+            row_security::translate_create_policy(&policy, input, resolver, program, connection)?;
         }
         ast::Stmt::DropPolicy {
             if_exists,

@@ -1343,7 +1343,7 @@ pub fn table_constraints_from_where_clause(
         }
         true
     });
-    cs.temporary_index_terms = automatic_index_terms(table_reference, &cs, schema);
+    cs.temporary_index_terms = automatic_index_terms(table_reference, &cs);
     Ok(cs)
 }
 

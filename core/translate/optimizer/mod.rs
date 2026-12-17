@@ -5145,7 +5145,6 @@ fn range_seek_key(
 mod tests {
     use super::{where_term_rejects_null_row, Optimizable};
     use crate::ast::{self, Expr, FunctionTail, Name, TableInternalId};
-    use crate::dialect::cannot_parse::DialectThatCannotParse;
     use crate::translate::emitter::{DoubleQuotedDml, Resolver};
     use crate::{schema::Schema, DatabaseCatalog, RwLock, SymbolTable};
     use rustc_hash::FxHashMap as HashMap;
@@ -5165,7 +5164,6 @@ mod tests {
             attached_databases,
             namespaces,
             syms,
-            true,
             DoubleQuotedDml::Enabled,
             crate::sync::Arc::new(crate::dialect::cannot_parse::DialectThatCannotParse),
             None,
@@ -5281,13 +5279,7 @@ mod tests {
             Box::new(Expr::Literal(ast::Literal::Numeric("127".into()))),
         );
 
-        assert!(!where_term_rejects_null_row(
-            &expr,
-            table,
-            None,
-            &DialectThatCannotParse,
-            None
-        ));
+        assert!(!where_term_rejects_null_row(&expr, table, None, None));
     }
 
     #[test]
@@ -5317,7 +5309,6 @@ mod tests {
             &expr,
             target_table,
             None,
-            &DialectThatCannotParse,
             None
         ));
     }
@@ -5348,13 +5339,7 @@ mod tests {
             Box::new(Expr::Literal(ast::Literal::Numeric("2".into()))),
         );
 
-        assert!(!where_term_rejects_null_row(
-            &expr,
-            table,
-            None,
-            &DialectThatCannotParse,
-            None
-        ));
+        assert!(!where_term_rejects_null_row(&expr, table, None, None));
     }
 
     #[test]
@@ -5371,13 +5356,7 @@ mod tests {
             Box::new(Expr::Literal(ast::Literal::Null)),
         );
 
-        assert!(!where_term_rejects_null_row(
-            &expr,
-            table,
-            None,
-            &DialectThatCannotParse,
-            None
-        ));
+        assert!(!where_term_rejects_null_row(&expr, table, None, None));
     }
 
     #[test]
@@ -5404,16 +5383,9 @@ mod tests {
             &not_in_empty,
             table,
             None,
-            &DialectThatCannotParse,
             None
         ));
-        assert!(where_term_rejects_null_row(
-            &in_value,
-            table,
-            None,
-            &DialectThatCannotParse,
-            None
-        ));
+        assert!(where_term_rejects_null_row(&in_value, table, None, None));
     }
 
     #[test]
@@ -5435,13 +5407,7 @@ mod tests {
             }),
         );
 
-        assert!(!where_term_rejects_null_row(
-            &expr,
-            table,
-            None,
-            &DialectThatCannotParse,
-            None
-        ));
+        assert!(!where_term_rejects_null_row(&expr, table, None, None));
     }
 
     #[test]
@@ -5458,13 +5424,7 @@ mod tests {
             Box::new(Expr::Literal(ast::Literal::Numeric("5".into()))),
         );
 
-        assert!(!where_term_rejects_null_row(
-            &expr,
-            table,
-            None,
-            &DialectThatCannotParse,
-            None
-        ));
+        assert!(!where_term_rejects_null_row(&expr, table, None, None));
     }
 
     #[test]
@@ -5481,13 +5441,7 @@ mod tests {
             Box::new(Expr::Literal(ast::Literal::Numeric("5".into()))),
         );
 
-        assert!(!where_term_rejects_null_row(
-            &expr,
-            table,
-            None,
-            &DialectThatCannotParse,
-            None
-        ));
+        assert!(!where_term_rejects_null_row(&expr, table, None, None));
     }
 
     #[test]
@@ -5517,13 +5471,7 @@ mod tests {
             Box::new(Expr::Literal(ast::Literal::Numeric("0".into()))),
         );
 
-        assert!(!where_term_rejects_null_row(
-            &expr,
-            table,
-            None,
-            &DialectThatCannotParse,
-            None
-        ));
+        assert!(!where_term_rejects_null_row(&expr, table, None, None));
     }
 
     #[test]
@@ -5560,13 +5508,7 @@ mod tests {
         // Any CASE can turn NULL inputs into a non-NULL result (here the ELSE
         // arm yields 0 for a NULL t.col), so no CASE term proves anything
         // about null-extended rows. Same rule as SQLite's impliesNotNullRow.
-        assert!(!where_term_rejects_null_row(
-            &expr,
-            table,
-            None,
-            &DialectThatCannotParse,
-            None
-        ));
+        assert!(!where_term_rejects_null_row(&expr, table, None, None));
     }
 
     #[test]
@@ -5586,13 +5528,7 @@ mod tests {
             Box::new(Expr::Literal(ast::Literal::Numeric("1".into()))),
         );
 
-        assert!(!where_term_rejects_null_row(
-            &expr,
-            table,
-            None,
-            &DialectThatCannotParse,
-            None
-        ));
+        assert!(!where_term_rejects_null_row(&expr, table, None, None));
     }
 
     #[test]
@@ -5623,7 +5559,6 @@ mod tests {
             &both_arms_on_table,
             table,
             None,
-            &DialectThatCannotParse,
             None
         ));
 
@@ -5638,7 +5573,6 @@ mod tests {
             &one_arm_on_other_table,
             table,
             None,
-            &DialectThatCannotParse,
             None
         ));
     }
@@ -5670,13 +5604,7 @@ mod tests {
             Box::new(Expr::Literal(ast::Literal::Numeric("0".into()))),
         );
 
-        assert!(!where_term_rejects_null_row(
-            &expr,
-            table,
-            None,
-            &DialectThatCannotParse,
-            None
-        ));
+        assert!(!where_term_rejects_null_row(&expr, table, None, None));
     }
 
     #[test]
@@ -5693,7 +5621,7 @@ mod tests {
         for name in ["abs", "fts_match"] {
             let expr = fn_call(name, vec![col.clone()]);
             assert!(
-                !where_term_rejects_null_row(&expr, table, None, &DialectThatCannotParse, None),
+                !where_term_rejects_null_row(&expr, table, None, None),
                 "{name}"
             );
         }

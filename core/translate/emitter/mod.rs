@@ -9,8 +9,8 @@ use super::{
         update::emit_program_for_update,
     },
     expr::{
-        bound_to_table, emit_constraint_values_output, emit_schema_condition_flag,
-        emit_stored_column, emit_table_column, translate_check_constraint_jumps,
+        bound_to_table, emit_schema_condition_flag, emit_stored_column, emit_table_column,
+        emit_typed_constraint_values_output, translate_check_constraint_jumps,
         translate_expr_no_constant_opt, walk_expr, NoConstantOptReason, WalkControl,
     },
     group_by::GroupByMetadata,
@@ -352,21 +352,6 @@ impl SelfTableScope {
             .as_ref()
             .and_then(|affinities| affinities.get(column).copied())
     }
-
-    fn column_type_str(&self, column: usize) -> Option<String> {
-        match &self.context {
-            SelfTableContext::ForDML { table, .. } => {
-                table.columns().get(column).map(|c| c.ty_str.clone())
-            }
-            SelfTableContext::ForSelect {
-                table_ref_id,
-                referenced_tables,
-            } => referenced_tables
-                .find_table_by_internal_id(*table_ref_id)
-                .and_then(|(_, table_ref)| table_ref.columns().get(column))
-                .map(|c| c.ty_str.clone()),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -381,7 +366,6 @@ impl Resolver<'static> {
             Box::leak(Box::new(RwLock::new(DatabaseCatalog::new()))),
             Box::leak(Box::new(crate::Qualifiers::default())),
             Box::leak(Box::new(SymbolTable::new())),
-            true,
             DoubleQuotedDml::Enabled,
             Arc::new(crate::dialect::cannot_parse::DialectThatCannotParse),
             None,
@@ -439,7 +423,6 @@ impl<'a> Resolver<'a> {
             query_level: 0,
             register_columns: HashMap::default(),
             row_value_subqueries: Rc::default(),
-            in_subquery_column_types: Rc::default(),
             self_table_scope: RefCell::new(None),
             dqs_dml,
             automatic_index: true,
@@ -503,7 +486,6 @@ impl<'a> Resolver<'a> {
             query_level: self.query_level,
             register_columns: HashMap::default(),
             row_value_subqueries: self.row_value_subqueries.fork(),
-            in_subquery_column_types: self.in_subquery_column_types.fork(),
             self_table_scope: RefCell::new(self.self_table_scope.borrow().clone()),
             dqs_dml: self.dqs_dml,
             automatic_index: self.automatic_index,
@@ -528,7 +510,6 @@ impl<'a> Resolver<'a> {
             query_level: self.query_level,
             register_columns: self.register_columns.clone(),
             row_value_subqueries: self.row_value_subqueries.fork(),
-            in_subquery_column_types: self.in_subquery_column_types.fork(),
             self_table_scope: RefCell::new(self.self_table_scope.borrow().clone()),
             dqs_dml: self.dqs_dml,
             automatic_index: self.automatic_index,
@@ -552,20 +533,6 @@ impl<'a> Resolver<'a> {
             query_level: self.query_level + 1,
             ..self.fork_with_expr_cache()
         }
-    }
-
-    /// Counts a SELECT until the binder leaves its scope.
-    pub(super) fn enter_nested_query(&self) -> Result<NestedQueryGuard<'_>> {
-        let depth = self.query_nesting_depth.get();
-        if self.remaining_query_depth() == 0 {
-            return Err(query_nested_too_deeply_error());
-        }
-        self.query_nesting_depth.set(depth + 1);
-        self.required_permissions.enter_query();
-        Ok(NestedQueryGuard {
-            depth: &self.query_nesting_depth,
-            required_permissions: &self.required_permissions,
-        })
     }
 
     /// Forks the resolver to compile a statement that the engine writes
@@ -666,13 +633,6 @@ impl<'a> Resolver<'a> {
                 .1
                 .btree(),
         }
-    }
-
-    pub(crate) fn self_table_column_type_str(&self, column: usize) -> Option<String> {
-        self.self_table_scope
-            .borrow()
-            .as_ref()
-            .and_then(|scope| scope.column_type_str(column))
     }
 
     /// Like `CatalogContext::with_database_scope`, but for callers that hold `&mut Resolver`
@@ -2560,7 +2520,12 @@ fn emit_check_constraint_bytecode(
                     col_names,
                 );
                 if let Some(table) = referenced_tables.joined_tables()[0].table.btree() {
-                    emit_constraint_values_output(program, resolver, &table, &mut constraint_info)?;
+                    emit_typed_constraint_values_output(
+                        program,
+                        resolver,
+                        &table,
+                        &mut constraint_info,
+                    )?;
                 }
                 program.emit_insn(Insn::Halt {
                     constraint_info: Some(Box::new(constraint_info)),

@@ -15,10 +15,7 @@ use crate::{
         sequence::emit_disk_read_nextval,
     },
     util::renamed_automatic_index_name,
-    vdbe::{
-        builder::ProgramBuilder,
-        insn::{Insn, TypeText},
-    },
+    vdbe::{builder::ProgramBuilder, insn::Insn},
     Connection, LimboError, Result, Value, MAIN_DB_ID,
 };
 use std::{cell::Cell, sync::Arc};
@@ -328,6 +325,9 @@ pub struct CreateIndex<'a> {
     /// the index stores it in tbl_name, as in SQLite.
     pub declared_table: &'a str,
     pub statement: &'a ast::Stmt,
+    /// The text of the statement, in the syntax of the dialect that parsed
+    /// it.
+    pub input: &'a str,
     /// The index as the engine resolved the statement: which key is a
     /// column of the table and which is an expression. Its root page is not
     /// known yet.

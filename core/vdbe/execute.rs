@@ -52,7 +52,7 @@ use crate::vdbe::affinity::{
 use crate::vdbe::hash_table::{
     HashEntry, HashInsertResult, HashTable, HashTableConfig, PendingHashInsert, DEFAULT_MEM_BUDGET,
 };
-use crate::vdbe::insn::{AlterColumnData, ConstraintInfo, InsertFlags, TypeText};
+use crate::vdbe::insn::{AlterColumnData, ConstraintInfo, InsertFlags};
 use crate::vdbe::metrics::HashJoinMetrics;
 use crate::vdbe::vacuum::VacuumInPlaceOpContext;
 use crate::vdbe::value::ComparisonOp;
@@ -1161,8 +1161,7 @@ fn op_comparison_slow(
     if matches!((lhs_value, rhs_value), (Value::Text(_), Value::Text(_)))
         && texts_keep_their_values(lhs_value, rhs_value, flags)
     {
-        let order =
-            collation.compare_operands(lhs_value.as_value_ref(), rhs_value.as_value_ref())?;
+        let order = collation.try_compare(lhs_value.as_value_ref(), rhs_value.as_value_ref())?;
         take_jump_if!(comparison_matches_order(op, order));
     }
 
@@ -1193,8 +1192,7 @@ fn op_comparison_slow(
     // other instructions read them too, such as the other uses of a constant,
     // or the record of a row that a CHECK constraint compares a column of.
     let converts_operands = match collation {
-        CollationSeq::Type(ordering) => !ordering.compares_operands_unconverted(),
-        CollationSeq::Text(_) => true,
+        CollationSeq::Type(_) | CollationSeq::Text(_) => true,
         CollationSeq::Dialect(_) => false,
     };
     let (new_lhs, new_rhs) = if converts_operands {
@@ -2772,86 +2770,7 @@ pub fn op_type_check(
     Ok(InsnFunctionStepResult::Step)
 }
 
-pub fn op_convert_to_type(
-    _program: &Program,
-    state: &mut ProgramState,
-    insn: &Insn,
-    _connection: &Arc<Connection>,
-    _pager: &Arc<Pager>,
-) -> InsnResult {
-    load_insn!(
-        ConvertToType {
-            reg,
-            storage_class,
-            description
-        },
-        insn
-    );
-    let reg = &mut *state.registers.write(*reg);
-    if !matches!(reg.get_value(), Value::Null) {
-        if let Err(actual) = convert_to_strict_type(reg, *storage_class) {
-            return Err(
-                datatype_violation(format!("cannot store {actual} value {description}")).into(),
-            );
-        }
-    }
-    state.pc += 1;
-    Ok(InsnFunctionStepResult::Step)
-}
-
-pub fn op_type_conversion(
-    program: &Program,
-    state: &mut ProgramState,
-    insn: &Insn,
-    _connection: &Arc<Connection>,
-    _pager: &Arc<Pager>,
-) -> InsnResult {
-    load_insn!(
-        TypeConversion {
-            function,
-            reg,
-            params_reg,
-            param_count,
-            description: _
-        },
-        insn
-    );
-    let value = state.registers[*reg].get_value();
-    if !matches!(value, Value::Null) {
-        let params: SmallVec<[Value; 2]> = state.registers[*params_reg..*params_reg + *param_count]
-            .iter()
-            .map(|param| param.get_value().clone())
-            .collect();
-        let converted = function(value, &params).map_err(|error| {
-            if program.trigger.is_some() {
-                raised_in_trigger(error)
-            } else {
-                error
-            }
-        })?;
-        state.registers.set_value(*reg, converted);
-    }
-    state.pc += 1;
-    Ok(InsnFunctionStepResult::Step)
-}
-
-/// A type conversion raises a range or format error as RAISE(ABORT) does
-/// outside a trigger: a plain error. Inside a trigger RAISE(ABORT) is a
-/// trigger constraint error, so `error` becomes one.
-fn raised_in_trigger(error: LimboError) -> LimboError {
-    let LimboError::Raise(resolve_type, raised) = error else {
-        return error;
-    };
-    let raised = match *raised {
-        LimboError::SqlError(message) => LimboError::ConstraintViolation(Box::new(
-            ConstraintViolation::new(ConstraintKind::Trigger, message),
-        )),
-        other => other,
-    };
-    LimboError::Raise(resolve_type, Box::new(raised))
-}
-
-pub fn op_is_type(
+pub(super) fn op_is_type(
     program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
@@ -3095,37 +3014,15 @@ pub fn op_array_decode(
 fn decode_array_register(
     state: &mut ProgramState,
     reg: usize,
-    element_output: &Option<crate::types::TextOutput>,
     connection: &Arc<Connection>,
 ) -> Result<()> {
     let text = match state.registers[reg].get_value() {
         Value::Blob(b) if b.is_empty() => "{}".to_string(),
-        Value::Blob(b) => {
-            serialize_array_from_blob(b, connection.dialect().as_ref(), element_output.clone())?
-        }
+        Value::Blob(b) => serialize_array_from_blob(b, connection.dialect().as_ref())?,
         _ => return Ok(()),
     };
     state.registers.set_text(reg, Text::new(text))?;
     Ok(())
-}
-
-pub fn op_value_output(
-    _program: &Program,
-    state: &mut ProgramState,
-    insn: &Insn,
-    _connection: &Arc<Connection>,
-    _pager: &Arc<Pager>,
-) -> InsnResult {
-    load_insn!(ValueOutput { reg, output }, insn);
-
-    let val = state.registers[*reg].get_value();
-    if !matches!(val, Value::Null) {
-        let text = output.write(val)?;
-        state.registers.set_text(*reg, Text::new(text))?;
-    }
-
-    state.pc += 1;
-    Ok(InsnFunctionStepResult::Step)
 }
 
 /// Access element at index from a record-format array BLOB.
@@ -11016,18 +10913,6 @@ pub fn op_function(
                 let dialect = connection.dialect();
                 let result =
                     lhs.exec_math_binary(rhs, math_func, dialect.errors_on_zero_divisor())?;
-                let result = match (
-                    math_func,
-                    Numeric::from_value_strict(lhs),
-                    Numeric::from_value_strict(rhs),
-                ) {
-                    (MathFunc::Mod, Some(Numeric::Integer(lhs)), Some(Numeric::Integer(rhs)))
-                        if rhs != 0 && dialect.mod_of_integers_is_integer() =>
-                    {
-                        Value::from_i64(lhs.wrapping_rem(rhs))
-                    }
-                    _ => result,
-                };
                 state.registers.set_value(*dest, result);
             }
 
@@ -11092,14 +10977,14 @@ pub fn op_function(
 
             let (new_name, new_tbl_name, new_sql) = match alter_func {
                 AlterTableFunc::RenameTable => {
-                    let rename_from = {
+                    let original_rename_from = {
                         match &state.registers[*start_reg + 5].get_value() {
-                            Value::Text(rename_from) => {
-                                normalize_ident(connection.ident_rules(), rename_from.as_str())
-                            }
+                            Value::Text(rename_from) => rename_from,
                             _ => panic!("rename_from parameter should be TEXT"),
                         }
                     };
+                    let rename_from =
+                        normalize_ident(connection.ident_rules(), original_rename_from.as_str());
 
                     let original_rename_to = {
                         match &state.registers[*start_reg + 6].get_value() {
@@ -11160,6 +11045,20 @@ pub fn op_function(
                         let Value::Text(sql) = sql else {
                             break 'sql None;
                         };
+                        match rewrite_stored_sql_for_alter(
+                            connection,
+                            entry_type.as_str(),
+                            *root_page,
+                            sql.as_str(),
+                            &crate::dialect::TableChange::RenameTable {
+                                from: original_rename_from.as_str(),
+                                to: original_rename_to.as_str(),
+                            },
+                        )? {
+                            crate::dialect::StoredRewrite::Text(sql) => break 'sql Some(sql),
+                            crate::dialect::StoredRewrite::Unchanged => break 'sql None,
+                            crate::dialect::StoredRewrite::ByEngine => {}
+                        }
                         let cmd = parse_schema_sql_for_alter(
                             connection.dialect().as_ref(),
                             entry_type.as_str(),
@@ -11473,14 +11372,13 @@ pub fn op_function(
                     (new_name, new_tbl_name, new_sql)
                 }
                 AlterTableFunc::AlterColumn | AlterTableFunc::RenameColumn => {
-                    let table = {
+                    let original_table = {
                         match &state.registers[*start_reg + 5].get_value() {
-                            Value::Text(rename_to) => {
-                                normalize_ident(connection.ident_rules(), rename_to.as_str())
-                            }
+                            Value::Text(table) => table,
                             _ => panic!("table parameter should be TEXT"),
                         }
                     };
+                    let table = normalize_ident(connection.ident_rules(), original_table.as_str());
 
                     let original_rename_from = {
                         match &state.registers[*start_reg + 6].get_value() {
@@ -11506,6 +11404,25 @@ pub fn op_function(
                         let Value::Text(sql) = sql else {
                             break 'sql None;
                         };
+                        // ALTER COLUMN is refused for a table whose text the
+                        // dialect wrote, before it stores anything.
+                        if matches!(alter_func, AlterTableFunc::RenameColumn) {
+                            match rewrite_stored_sql_for_alter(
+                                connection,
+                                entry_type.as_str(),
+                                *root_page,
+                                sql.as_str(),
+                                &crate::dialect::TableChange::RenameColumn {
+                                    table: original_table.as_str(),
+                                    from: original_rename_from.as_str(),
+                                    to: column_def.col_name.as_str(),
+                                },
+                            )? {
+                                crate::dialect::StoredRewrite::Text(sql) => break 'sql Some(sql),
+                                crate::dialect::StoredRewrite::Unchanged => break 'sql None,
+                                crate::dialect::StoredRewrite::ByEngine => {}
+                            }
+                        }
                         let cmd = parse_schema_sql_for_alter(
                             connection.dialect().as_ref(),
                             entry_type.as_str(),
@@ -11906,6 +11823,41 @@ impl Clock for StatementClock<'_> {
 }
 
 pub(crate) type OpAttachState = crate::attach::AttachDatabaseState;
+
+/// What the dialect makes of `sql`, the stored text of a row of the schema
+/// table, for `change`. Only the row of a table with storage and the row of
+/// an index can hold text that the dialect wrote
+/// ([`crate::Dialect::rewrite_stored_table_sql`],
+/// [`crate::Dialect::rewrite_stored_index_sql`]). The text of every other
+/// row is the text of the engine.
+fn rewrite_stored_sql_for_alter(
+    connection: &Connection,
+    entry_type: &str,
+    root_page: i64,
+    sql: &str,
+    change: &crate::dialect::TableChange<'_>,
+) -> Result<crate::dialect::StoredRewrite> {
+    let dialect = connection.dialect();
+    if entry_type == "index" {
+        return dialect.rewrite_stored_index_sql(sql, change);
+    }
+    if entry_type != "table" || root_page == 0 {
+        return Ok(crate::dialect::StoredRewrite::ByEngine);
+    }
+    let rewrite = dialect.rewrite_stored_table_sql(sql, change)?;
+    if let crate::dialect::StoredRewrite::Text(text) = &rewrite {
+        // A later open reads the table from this text. The read here is
+        // the read of an open, with the state of the dialect that the
+        // schema of the statement has. If it fails, the statement fails
+        // and the row keeps its old text.
+        connection
+            .with_schema(crate::MAIN_DB_ID, |schema| {
+                dialect.parse_table_sql(schema, text, root_page)
+            })?
+            .into_table();
+    }
+    Ok(rewrite)
+}
 
 pub fn op_sequence(
     _program: &Program,
@@ -14400,23 +14352,7 @@ pub fn op_drop_view(
     Ok(InsnFunctionStepResult::Step)
 }
 
-pub fn op_drop_type(
-    _program: &Program,
-    state: &mut ProgramState,
-    insn: &Insn,
-    connection: &Arc<Connection>,
-    _pager: &Arc<Pager>,
-) -> InsnResult {
-    load_insn!(DropType { db, type_name }, insn);
-    let conn = connection.clone();
-    conn.with_database_schema_mut(*db, |schema| {
-        schema.remove_type(type_name);
-    })?;
-    state.pc += 1;
-    Ok(InsnFunctionStepResult::Step)
-}
-
-pub fn op_add_sequence(
+pub(super) fn op_add_sequence(
     _program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
@@ -14532,35 +14468,7 @@ pub fn op_drop_namespace(
     Ok(InsnFunctionStepResult::Step)
 }
 
-pub fn op_add_type(
-    _program: &Program,
-    state: &mut ProgramState,
-    insn: &Insn,
-    connection: &Arc<Connection>,
-    _pager: &Arc<Pager>,
-) -> InsnResult {
-    load_insn!(AddType { db, sql }, insn);
-    let sql = match sql {
-        TypeText::Literal(sql) => sql.clone(),
-        TypeText::Register(reg) => match state.registers[*reg].get_value() {
-            Value::Text(text) => text.as_str().to_string(),
-            other => {
-                return Err(LimboError::InternalError(format!(
-                    "the text of a type is not text: {other:?}"
-                ))
-                .into())
-            }
-        },
-    };
-    let conn = connection.clone();
-    conn.with_database_schema_mut(*db, |schema| {
-        schema.add_type_from_sql(conn.dialect().as_ref(), &sql)
-    })??;
-    state.pc += 1;
-    Ok(InsnFunctionStepResult::Step)
-}
-
-pub fn op_catalog_apply(
+pub(super) fn op_catalog_apply(
     _program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
@@ -14571,7 +14479,8 @@ pub fn op_catalog_apply(
         CatalogApply {
             db,
             apply,
-            value_regs
+            value_regs,
+            bound_expressions
         },
         insn
     );
@@ -14579,7 +14488,22 @@ pub fn op_catalog_apply(
         .iter()
         .map(|reg| state.registers[*reg].get_value().clone())
         .collect::<Vec<Value>>();
-    connection.with_database_schema_mut(*db, |schema| apply.apply(schema, &values))??;
+    connection.with_database_schema_mut(*db, |schema| match bound_expressions {
+        crate::dialect::BoundExpressions::Keep => apply.apply(schema, &values),
+        crate::dialect::BoundExpressions::BindAgain => {
+            let before = schema.try_clone()?;
+            apply.apply(schema, &values)?;
+            schema
+                .bind_schema_expressions_again(&connection.dialect(), &connection.syms.read())
+                .inspect_err(|_| {
+                    // A later open binds the same expressions with the same
+                    // state, and fails. So the statement fails now, and the
+                    // schema gets back the state and the bound forms that
+                    // it had.
+                    *schema = before;
+                })
+        }
+    })??;
     state.pc += 1;
     Ok(InsnFunctionStepResult::Step)
 }
@@ -14618,6 +14542,8 @@ pub fn op_sequence_compute_next(
     let seq = connection
         .with_schema(*db, |s| s.get_sequence(*namespace, seq_name).cloned())
         .ok_or_else(|| {
+            // FIXME(pg-engine-errors): PostgreSQL's wording, written in core; a typed
+            // `Refusal` variant that the dialect words replaces it.
             crate::LimboError::ParseError(format!("sequence \"{seq_name}\" does not exist"))
         })?;
 
@@ -14767,6 +14693,8 @@ pub fn op_sequence_track_allocation(
         let seq = connection
             .with_schema(*db, |s| s.get_sequence(*namespace, seq_name).cloned())
             .ok_or_else(|| {
+                // FIXME(pg-engine-errors): PostgreSQL's wording, written in core; a typed
+                // `Refusal` variant that the dialect words replaces it.
                 crate::LimboError::ParseError(format!("sequence \"{seq_name}\" does not exist"))
             })?;
         let current_watermark =
@@ -15516,14 +15444,14 @@ fn op_parse_schema_step(state: &mut ProgramState, conn: &Arc<Connection>) -> Ins
                     if let Some(cookie) = temp_schema_cookie {
                         schema.schema_version = cookie;
                     }
-                    // The schema already holds every stored type.
-                    schema.populate_types_views_then_indices(
+                    schema.populate_views_then_indices(
                         &dialect,
                         &syms,
-                        &[],
                         unbuilt,
                         has_mv_store,
-                    )
+                        crate::schema::StoredExpressionBind::InStatement,
+                    )?;
+                    schema.check_no_pending_tables()
                 })??;
 
                 state.pc += 1;
@@ -16200,25 +16128,7 @@ pub fn op_param(
     Ok(InsnFunctionStepResult::Step)
 }
 
-pub fn op_set_param(
-    _program: &Program,
-    state: &mut ProgramState,
-    insn: &Insn,
-    _connection: &Arc<Connection>,
-    _pager: &Arc<Pager>,
-) -> InsnResult {
-    load_insn!(SetParam { index, src }, insn);
-    let value = state.registers.take_value(*src);
-    state
-        .caller
-        .as_mut()
-        .expect("only a subprogram has a SetParam opcode, and its caller lends its registers")
-        .set_parameter(*index, value);
-    state.pc += 1;
-    Ok(InsnFunctionStepResult::Step)
-}
-
-pub fn op_zero_or_null(
+pub(super) fn op_zero_or_null(
     _program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
@@ -17212,14 +17122,20 @@ pub fn op_rename_table(
 
     let conn = connection.clone();
 
+    // An automatic index is named after the table's mangled name, the name
+    // its schema row has, and the stored text of a table names it so too.
+    let mangled_from = crate::namespace::mangle_name(*namespace, &normalized_from);
+    // The name of an automatic index has the new table name as the statement
+    // wrote it.
+    let mangled_to = crate::namespace::mangle_name(*namespace, to.as_str());
+    let dialect = conn.dialect();
+    let stored_change = crate::dialect::TableChange::RenameTable {
+        from: &mangled_from,
+        to: &mangled_to,
+    };
+
     conn.with_database_schema_mut(*db, |schema| -> crate::Result<()> {
         if let Some(mut indexes) = schema.take_indices(*namespace, &normalized_from) {
-            // An automatic index is named after the table's mangled name, the
-            // name its schema row has.
-            let mangled_from = crate::namespace::mangle_name(*namespace, &normalized_from);
-            // The name of an automatic index has the new table name as the
-            // statement wrote it.
-            let mangled_to = crate::namespace::mangle_name(*namespace, to.as_str());
             indexes.iter_mut().for_each(|index| {
                 let index = Arc::make_mut(index);
                 normalized_to.clone_into(&mut index.table_name);
@@ -17282,6 +17198,7 @@ pub fn op_rename_table(
                 // The name keeps the case that the statement gave the new
                 // name, as the schema row does.
                 btree.name = Ident::with_rules(to.clone(), btree.name.rules());
+                btree.rewrite_dialect_sql(dialect.as_ref(), &stored_change)?;
             }
             Table::Virtual(vtab) => {
                 Arc::make_mut(vtab).name.clone_from(&normalized_to);
@@ -17322,6 +17239,7 @@ pub fn op_rename_table(
                         fk.parent_table = Ident::with_rules(to.clone(), fk.parent_table.rules());
                     }
                 }
+                child_btree.rewrite_dialect_sql(dialect.as_ref(), &stored_change)?;
             }
         }
 
@@ -17552,15 +17470,14 @@ pub fn op_drop_column(
     connection: &Arc<Connection>,
     _pager: &Arc<Pager>,
 ) -> InsnResult {
-    load_insn!(
-        DropColumn {
-            db,
-            namespace,
-            table,
-            column_index
-        },
-        insn
-    );
+    load_insn!(DropColumn { data }, insn);
+    let crate::vdbe::insn::DropColumnData {
+        db,
+        namespace,
+        table,
+        column_index,
+        dialect_sql,
+    } = data.as_ref();
 
     let conn = connection.clone();
 
@@ -17600,6 +17517,7 @@ pub fn op_drop_column(
             &dialect,
             &conn.syms.read(),
             |btree, indexes| {
+                btree.dialect_sql.clone_from(dialect_sql);
                 btree.columns_mut().remove(*column_index);
                 // Remove column-level CHECK constraints for the dropped column
                 btree.check_constraints.retain(|c| {
@@ -17753,6 +17671,7 @@ pub fn op_add_column(
             &dialect,
             &conn.syms.read(),
             |btree, _| {
+                btree.dialect_sql.clone_from(&data.dialect_sql);
                 btree.columns_mut().try_push(data.column.clone())?;
                 // Update CHECK constraints to include any constraints from the new column
                 btree.check_constraints = new_check_constraints;
@@ -17790,7 +17709,7 @@ pub fn op_alter_column(
 
     let conn = connection.clone();
 
-    let dialect = conn.dialect();
+    let normalized_table_name = normalize_ident(connection.ident_rules(), table_name.as_str());
     // The statement checked the definition with the search order of the
     // connection, so the column gets the same types here.
     let search_order: Vec<_> = conn
@@ -17929,11 +17848,26 @@ pub fn op_alter_column(
                 }
                 match &new_column {
                     None => {
+                        btree.rewrite_dialect_sql(
+                            dialect.as_ref(),
+                            &crate::dialect::TableChange::RenameColumn {
+                                table: &crate::namespace::mangle_name(
+                                    *namespace,
+                                    &normalized_table_name,
+                                ),
+                                from: &old_column_name,
+                                to: &new_name,
+                            },
+                        )?;
                         btree.columns_mut()[*column_index]
                             .name
                             .clone_from(&new_name);
                     }
                     Some(new_column) => {
+                        turso_assert!(
+                            btree.dialect_sql.is_none(),
+                            "ALTER COLUMN is refused for a table whose text the dialect wrote"
+                        );
                         btree.columns_mut()[*column_index] = new_column.clone();
                     }
                 }
@@ -18240,6 +18174,7 @@ pub fn op_add_constraint(
             &dialect,
             &connection.syms.read(),
             |btree, _| {
+                btree.dialect_sql.clone_from(&data.dialect_sql);
                 btree.unique_sets = unique_sets;
                 btree.foreign_keys = foreign_keys;
                 btree.check_constraints = check_constraints;
