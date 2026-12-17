@@ -1091,6 +1091,9 @@ pub(crate) fn emit_constraint_values_output(
     if !resolver.catalog.dialect.constraint_errors_show_values() {
         return Ok(());
     }
+    // A column with a type of the dialect gets the output function of that
+    // type. The loop below writes the other columns.
+    super::typed::emit_typed_constraint_values_output(program, resolver, table, info)?;
     let names = if info.row_col_names.is_empty() {
         &info.column_names
     } else {
@@ -1100,6 +1103,9 @@ pub(crate) fn emit_constraint_values_output(
         let Some((_, column)) = table.get_column(name) else {
             continue;
         };
+        if column.value_type().is_some() {
+            continue;
+        }
         let column_type = expr_type::column_type(column, table.is_strict, resolver.schema());
         let scalar_output = column_type.output(resolver.schema());
         if !column.is_array() && scalar_output.is_none() {

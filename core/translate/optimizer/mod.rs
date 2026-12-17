@@ -3760,6 +3760,8 @@ fn apply_table_access_plan(
                 table_references.joined_tables_mut()[table_idx].op =
                     Operation::Scan(Scan::RecursiveCteInput);
             }
+            // The scan that name binding made has the arguments.
+            AccessMethodParams::FunctionScan => {}
             AccessMethodParams::MaterializedSubquery {
                 index,
                 constraint_refs,

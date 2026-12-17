@@ -6,7 +6,10 @@
 
 use std::borrow::Cow;
 
-use super::{as_binary_components, comparison_affinity, get_expr_affinity, truth_test_rhs};
+use super::{
+    as_binary_components, as_typed_any_of_list, as_typed_operator, comparison_affinity,
+    get_expr_affinity, truth_test_rhs,
+};
 use crate::ast;
 use crate::dialect::{DialectTyper, KeyNeed, Strategy};
 use crate::translate::collate::{
@@ -126,6 +129,26 @@ pub(crate) struct HashUse<'a> {
 /// The comparison that `expr` is, or None when it is no comparison of a
 /// value with a value or with each value of a list.
 pub(crate) fn comparison_of(expr: &ast::Expr) -> Result<Option<Comparison<'_>>> {
+    if let Some((operator, lhs, rhs, input_collation)) = as_typed_operator(expr) {
+        return Ok(Some(Comparison {
+            lhs,
+            rhs: Rhs::Value(rhs),
+            rule: Rule::Dialect {
+                operator,
+                input_collation,
+            },
+        }));
+    }
+    if let Some(list) = as_typed_any_of_list(expr) {
+        return Ok(Some(Comparison {
+            lhs: list.scalar,
+            rhs: Rhs::List(Values(ValueList::Dialect(list.elements))),
+            rule: Rule::Dialect {
+                operator: list.operator,
+                input_collation: list.input_collation,
+            },
+        }));
+    }
     let Some((lhs, operator, rhs)) = as_binary_components(expr)? else {
         return Ok(match expr {
             ast::Expr::InList { lhs, not, rhs } => {
@@ -162,7 +185,8 @@ pub(crate) fn comparison_of(expr: &ast::Expr) -> Result<Option<Comparison<'_>>> 
 impl<'a> Comparison<'a> {
     /// Fails when the two operands cannot be compared. A comparison of the
     /// engine finds it while it decides its collation, which `ordering` then
-    /// holds for [Comparison::key_use].
+    /// holds for [Comparison::key_use]. The typer of the dialect already
+    /// checked the operands of an operator that it chose.
     ///
     /// `ordering` is the place where the caller keeps the collation of this
     /// term. The collation of a term is the same for each table that the
