@@ -55,6 +55,9 @@ mod builtin_catalog;
 mod builtin_rows;
 #[cfg(test)]
 mod cell;
+// The generated file has one constant per line, which rustfmt would split.
+#[rustfmt::skip]
+pub mod errcodes;
 mod float_out;
 mod pinned;
 mod text_out;
@@ -69,6 +72,13 @@ pub use text_out::push_array;
 
 /// The oid of the schema pg_catalog in `pg_namespace`.
 pub const PG_CATALOG_NAMESPACE: Oid = 11;
+
+/// The oid in `pg_database` of the database that a session is connected to
+/// (`MyDatabaseId` of PostgreSQL). A tursopg file holds one database, and
+/// its row is the built-in row of `postgres`, the database that `initdb`
+/// makes for connections. The row keeps this oid in each session; the
+/// frontend gives it the name of the database.
+pub const MY_DATABASE_ID: Oid = 5;
 
 /// Whether the object with the oid `oid` in the catalog with the oid
 /// `catalog` is pinned: PostgreSQL refuses to drop it, because the system
@@ -130,6 +140,19 @@ mod tests {
         assert!(
             expected == include_str!("generated.rs"),
             "src/generated.rs is out of date: run `cargo run -p turso_pg_catalog_gen`"
+        );
+    }
+
+    #[test]
+    fn the_error_codes_are_what_the_generator_writes() {
+        let expected = turso_pg_catalog_gen::errcodes::generate(
+            include_str!("../upstream/errcodes.txt"),
+            include_str!("../raised-errcodes.txt"),
+        )
+        .unwrap();
+        assert!(
+            expected == include_str!("errcodes.rs"),
+            "src/errcodes.rs is out of date: run `cargo run -p turso_pg_catalog_gen`"
         );
     }
 
