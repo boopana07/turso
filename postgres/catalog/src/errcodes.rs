@@ -45,22 +45,37 @@ pub const ERRCODE_DUPLICATE_JSON_OBJECT_KEY_VALUE: &str = "22030";
 // Class 23 - Integrity Constraint Violation
 pub const ERRCODE_NOT_NULL_VIOLATION: &str = "23502";
 
+// Class 3F - Invalid Schema Name
+pub const ERRCODE_INVALID_SCHEMA_NAME: &str = "3F000";
+
 // Class 42 - Syntax Error or Access Rule Violation
 pub const ERRCODE_SYNTAX_ERROR: &str = "42601";
+pub const ERRCODE_INSUFFICIENT_PRIVILEGE: &str = "42501";
+pub const ERRCODE_CANNOT_COERCE: &str = "42846";
 pub const ERRCODE_INVALID_NAME: &str = "42602";
 pub const ERRCODE_NAME_TOO_LONG: &str = "42622";
 pub const ERRCODE_DATATYPE_MISMATCH: &str = "42804";
+pub const ERRCODE_INDETERMINATE_DATATYPE: &str = "42P18";
+pub const ERRCODE_COLLATION_MISMATCH: &str = "42P21";
 pub const ERRCODE_INDETERMINATE_COLLATION: &str = "42P22";
+pub const ERRCODE_WRONG_OBJECT_TYPE: &str = "42809";
 pub const ERRCODE_UNDEFINED_FUNCTION: &str = "42883";
 pub const ERRCODE_UNDEFINED_SCHEMA: &str = "3F000";
 pub const ERRCODE_UNDEFINED_TABLE: &str = "42P01";
+pub const ERRCODE_UNDEFINED_PARAMETER: &str = "42P02";
 pub const ERRCODE_UNDEFINED_OBJECT: &str = "42704";
+pub const ERRCODE_DUPLICATE_COLUMN: &str = "42701";
 pub const ERRCODE_DUPLICATE_OBJECT: &str = "42710";
 pub const ERRCODE_AMBIGUOUS_FUNCTION: &str = "42725";
+pub const ERRCODE_AMBIGUOUS_PARAMETER: &str = "42P08";
+pub const ERRCODE_INVALID_COLUMN_REFERENCE: &str = "42P10";
+pub const ERRCODE_INVALID_FUNCTION_DEFINITION: &str = "42P13";
+pub const ERRCODE_INVALID_TABLE_DEFINITION: &str = "42P16";
 
 // Class 54 - Program Limit Exceeded
 pub const ERRCODE_PROGRAM_LIMIT_EXCEEDED: &str = "54000";
 pub const ERRCODE_STATEMENT_TOO_COMPLEX: &str = "54001";
+pub const ERRCODE_TOO_MANY_COLUMNS: &str = "54011";
 pub const ERRCODE_TOO_MANY_ARGUMENTS: &str = "54023";
 
 // Class 55 - Object Not In Prerequisite State
