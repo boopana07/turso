@@ -31,7 +31,7 @@ use crate::{
         expr::{
             bind_and_rewrite_expr, expr_references_any_subquery, expr_references_outer_query,
             expr_references_subquery_id, expr_type::TypeEnv, expression_can_fail_on_input,
-            runs_custom_type_function, walk_expr, BindScope, WalkControl,
+            walk_expr, BindScope, WalkControl,
         },
         insert::ROWID_COLUMN,
         optimizer::{
@@ -4376,10 +4376,7 @@ impl Optimizable for ast::Expr {
             Expr::Binary(_, ast::Operator::ArrowRight | ast::Operator::ArrowRightShift, _) => false, // JSON path may be absent, yielding NULL
             Expr::Binary(_, ast::Operator::ArrayContains | ast::Operator::ArrayOverlap, _) => false,
             Expr::Binary(lhs, _, rhs) => {
-                // A custom type's function may return NULL for any operands.
-                !runs_custom_type_function(self, types)
-                    && lhs.is_nonnull(properties, types)
-                    && rhs.is_nonnull(properties, types)
+                lhs.is_nonnull(properties, types) && rhs.is_nonnull(properties, types)
             }
             Expr::Case {
                 when_then_pairs,
@@ -4465,14 +4462,12 @@ impl Optimizable for ast::Expr {
             Expr::FieldAccess { .. } => false, // struct/union field extraction can return NULL
             Expr::Raise(..) => false,
             Expr::Subquery(..) => false,
-            Expr::Unary(_, expr) => {
-                !runs_custom_type_function(self, types) && expr.is_nonnull(properties, types)
-            }
+            Expr::Unary(_, expr) => expr.is_nonnull(properties, types),
             Expr::Parameter(..) => false,
             Expr::Register { .. } => false, // Register values can be null
             Expr::AggregateOfEnclosingQuery { .. } => false,
             Expr::Default => false,
-            Expr::Array { .. } | Expr::Subscript { .. } => {
+            Expr::Array { .. } => {
                 unreachable!("Array and Subscript are desugared into function calls by the parser")
             }
         }
@@ -4612,7 +4607,7 @@ impl Optimizable for ast::Expr {
             Expr::Parameter(_) => true,
             Expr::Register { .. } | Expr::AggregateOfEnclosingQuery { .. } => false,
             Expr::Default => true,
-            Expr::Array { .. } | Expr::Subscript { .. } => {
+            Expr::Array { .. } => {
                 unreachable!("Array and Subscript are desugared into function calls by the parser")
             }
         }
