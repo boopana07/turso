@@ -75,22 +75,18 @@ fn test_pg_create_domain_not_null(db: TempDatabase) {
 fn test_pg_create_domain_default(db: TempDatabase) {
     let conn = db.connect_postgres();
 
-    conn.execute("CREATE DOMAIN d AS integer DEFAULT 42")
-        .unwrap();
-    conn.execute("CREATE TABLE t (val d)").unwrap();
-
-    // Insert with explicit column using DEFAULT keyword
-    conn.execute("INSERT INTO t (val) VALUES (DEFAULT)")
-        .unwrap();
-    let mut rows = conn.query("SELECT val FROM t").unwrap().unwrap();
-    let StepResult::Row = rows.step().unwrap() else {
-        panic!("expected row");
-    };
-    let row = rows.row().unwrap();
-    let Value::Numeric(Numeric::Integer(v)) = row.get_value(0) else {
-        panic!("expected integer");
-    };
-    assert_eq!(*v, 42);
+    // A known gap: PostgreSQL makes the domain, and `INSERT INTO t (val)
+    // VALUES (DEFAULT)` into a column of it stores 42. tursopg does not
+    // give a column the DEFAULT of its domain yet, so it refuses the DEFAULT
+    // clause of CREATE DOMAIN.
+    let err = conn
+        .execute("CREATE DOMAIN d AS integer DEFAULT 42")
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("CREATE DOMAIN with DEFAULT is not supported"),
+        "{err}"
+    );
 }
 
 #[turso_macros::test(mvcc)]
@@ -193,4 +189,73 @@ fn test_pg_drop_domain_nonexistent(db: TempDatabase) {
 
     // IF EXISTS should not error
     conn.execute("DROP DOMAIN IF EXISTS nonexistent").unwrap();
+}
+
+#[turso_macros::test]
+fn domain_checks_bind_after_reopen(db: TempDatabase) {
+    check_domain_checks_after_reopen(db, false);
+}
+
+#[turso_macros::test]
+fn domain_checks_bind_after_reopen_in_mvcc(db: TempDatabase) {
+    check_domain_checks_after_reopen(db, true);
+}
+
+/// A domain stores the text of its checks, and each statement binds that
+/// text again. After a reopen, the text must still bind, with the functions
+/// and the types that it names.
+fn check_domain_checks_after_reopen(db: TempDatabase, mvcc: bool) {
+    // GIVEN: domains whose checks call a function of a user, compare with a
+    // label of an enum, and cast to another domain, and a table of them.
+    if mvcc {
+        let conn = db.connect_postgres();
+        conn.pragma_update("journal_mode", "'mvcc'").unwrap();
+    }
+    let conn = db.connect_postgres();
+    for sql in [
+        "CREATE SCHEMA s",
+        "CREATE FUNCTION public.lim(int) RETURNS bool LANGUAGE sql AS 'SELECT $1 < 100'",
+        "CREATE TYPE s.mood AS ENUM ('sad', 'ok')",
+        "CREATE DOMAIN s.pos AS int NOT NULL CHECK (VALUE > 0)",
+        "CREATE DOMAIN small AS int CHECK (public.lim(VALUE)) CHECK (VALUE::s.pos > 0)",
+        "CREATE DOMAIN happy AS s.mood CHECK (VALUE <> 'sad')",
+        "CREATE TABLE t (a small, m happy)",
+        "INSERT INTO t VALUES (5, 'ok')",
+    ] {
+        conn.execute(sql).unwrap();
+    }
+    conn.close().unwrap();
+    drop(conn);
+
+    // WHEN: the test opens the database again.
+    let db = db.reopen();
+    let conn = db.connect_postgres();
+
+    // THEN: the checks bind and run as before the reopen.
+    conn.execute("INSERT INTO t VALUES (6, 'ok')").unwrap();
+    for (sql, message) in [
+        (
+            "INSERT INTO t VALUES (500, 'ok')",
+            "value for domain small violates check constraint \"small_check\"",
+        ),
+        (
+            "INSERT INTO t VALUES (-1, 'ok')",
+            "value for domain s.pos violates check constraint \"pos_check\"",
+        ),
+        (
+            "INSERT INTO t VALUES (1, 'sad')",
+            "value for domain happy violates check constraint \"happy_check\"",
+        ),
+    ] {
+        let error = conn.execute(sql).unwrap_err();
+        assert!(error.to_string().contains(message), "{sql}: {error}");
+    }
+    let mut rows = conn.query("SELECT count(*) FROM t").unwrap().unwrap();
+    let StepResult::Row = rows.step().unwrap() else {
+        panic!("expected row");
+    };
+    let Value::Numeric(Numeric::Integer(count)) = rows.row().unwrap().get_value(0) else {
+        panic!("expected integer");
+    };
+    assert_eq!(*count, 2);
 }
