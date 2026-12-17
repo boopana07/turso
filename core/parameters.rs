@@ -39,6 +39,10 @@ pub struct Parameters {
     /// Index -> name for indices whose slot is a `Named` parameter. Lets us
     /// distinguish `Named` from `Indexed` slots (and recover the name) in O(1).
     index_to_name: HashMap<NonZero<usize>, String>,
+    /// The type that a dialect that types gave each parameter, by index
+    /// from 0 (the ParameterDescription message in PostgreSQL). None in a
+    /// dialect that does not type.
+    dialect_types: Option<Vec<crate::ast::DialectType>>,
 }
 
 impl Default for Parameters {
@@ -87,7 +91,20 @@ impl Parameters {
             present: HashMap::default(),
             name_to_index: HashMap::default(),
             index_to_name: HashMap::default(),
+            dialect_types: None,
         }
+    }
+
+    /// The type that the typer of the dialect gave each parameter, by index
+    /// from 0. None when the statement was translated by a dialect that does
+    /// not type.
+    pub fn dialect_types(&self) -> Option<&[crate::ast::DialectType]> {
+        self.dialect_types.as_deref()
+    }
+
+    #[allow(dead_code, reason = "the typed code of the translator calls it")]
+    pub(crate) fn set_dialect_types(&mut self, types: Vec<crate::ast::DialectType>) {
+        self.dialect_types = Some(types);
     }
 
     pub fn count(&self) -> usize {
